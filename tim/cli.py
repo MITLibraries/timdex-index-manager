@@ -344,12 +344,17 @@ def bulk_update(
     )
     delete_results.update(tim_os.bulk_delete(client, index, records_to_delete))
 
-    # get current doc count for index after bulk index and delete
+    # get current doc count for index after bulk index and delete; newly created
+    # records add to the count, updated records replace existing documents
     if index_initial_doc_count is not None:
         _publish_index_doc_count_metric(
             client,
             index,
-            expected_count=(index_initial_doc_count - delete_results["deleted"]),
+            expected_count=(
+                index_initial_doc_count
+                + index_results["created"]
+                - delete_results["deleted"]
+            ),
         )
     else:
         logger.warning(

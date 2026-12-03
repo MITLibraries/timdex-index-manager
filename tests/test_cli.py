@@ -269,6 +269,110 @@ def test_bulk_update_with_source_raise_bulk_indexing_error(
 
 
 @pytest.mark.parametrize(
+    ("initial_count", "created", "deleted", "expected_count"),
+    [
+        (100, 0, 0, 100),
+        (100, 5, 0, 105),
+        (100, 0, 3, 97),
+        (100, 5, 3, 102),
+        (0, 5, 0, 5),
+    ],
+)
+@patch("tim.opensearch.get_index_doc_count")
+@patch("tim.cli.validate_bulk_cli_options")
+@patch("tim.opensearch.bulk_delete")
+@patch("tim.opensearch.bulk_index")
+def test_bulk_update_expected_doc_count_includes_created_records(
+    mock_bulk_index,
+    mock_bulk_delete,
+    mock_validate_bulk_cli_options,
+    mock_get_index_doc_count,
+    initial_count,
+    created,
+    deleted,
+    expected_count,
+    monkeypatch,
+    runner,
+):
+    monkeypatch.delenv("TIMDEX_OPENSEARCH_ENDPOINT", raising=False)
+    mock_get_index_doc_count.__name__ = "get_index_doc_count"
+    mock_get_index_doc_count.return_value = initial_count
+    mock_bulk_index.return_value = {
+        "created": created,
+        "updated": 0,
+        "errors": 0,
+        "total": created,
+    }
+    mock_bulk_delete.return_value = {"deleted": deleted, "errors": 0, "total": deleted}
+    mock_validate_bulk_cli_options.return_value = "alma"
+
+    with patch("tim.cli._publish_index_doc_count_metric") as mock_publish_metric:
+        result = runner.invoke(
+            main,
+            [
+                "bulk-update",
+                "--source",
+                "alma",
+                "--run-date",
+                "2024-12-01",
+                "--run-id",
+                "abc123",
+                "tests/fixtures/dataset",
+            ],
+        )
+    assert result.exit_code == EXIT_CODES["success"]
+    mock_publish_metric.assert_called_once_with(
+        mock_publish_metric.call_args.args[0], "alma", expected_count=expected_count
+    )
+
+
+@patch("tim.helpers.time.sleep")
+@patch("tim.cli.CloudWatchMetricsClient")
+@patch("tim.opensearch.get_index_doc_count")
+@patch("tim.cli.validate_bulk_cli_options")
+@patch("tim.opensearch.bulk_delete")
+@patch("tim.opensearch.bulk_index")
+def test_bulk_update_publishes_doc_count_after_new_records_are_visible(
+    mock_bulk_index,
+    mock_bulk_delete,
+    mock_validate_bulk_cli_options,
+    mock_get_index_doc_count,
+    mock_cloudwatch_metrics_client,
+    mock_sleep,
+    monkeypatch,
+    runner,
+):
+    monkeypatch.delenv("TIMDEX_OPENSEARCH_ENDPOINT", raising=False)
+    mock_get_index_doc_count.__name__ = "get_index_doc_count"
+    # initial count, a stale count before the index refreshes, then the refreshed count
+    mock_get_index_doc_count.side_effect = [100, 100, 105]
+    mock_bulk_index.return_value = {"created": 5, "updated": 0, "errors": 0, "total": 5}
+    mock_bulk_delete.return_value = {"deleted": 0, "errors": 0, "total": 0}
+    mock_validate_bulk_cli_options.return_value = "alma"
+
+    result = runner.invoke(
+        main,
+        [
+            "bulk-update",
+            "--source",
+            "alma",
+            "--run-date",
+            "2024-12-01",
+            "--run-id",
+            "abc123",
+            "tests/fixtures/dataset",
+        ],
+    )
+    assert result.exit_code == EXIT_CODES["success"]
+    assert mock_get_index_doc_count.call_count == 3  # noqa: PLR2004
+    mock_sleep.assert_called_once()
+    published_metric = (
+        mock_cloudwatch_metrics_client.return_value.publish_metric.call_args
+    )
+    assert published_metric.kwargs["metric"].value == 105  # noqa: PLR2004
+
+
+@pytest.mark.parametrize(
     "bulk_update_return",
     [
         {"updated": 1, "errors": 0, "total": 1},
