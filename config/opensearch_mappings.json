@@ -145,7 +145,8 @@
       },
       "fulltext": {
         "type": "text",
-        "store": false
+        "store": false,
+        "index_options": "offsets"
       },
       "funding_information": {
         "type": "nested",
